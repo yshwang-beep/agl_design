@@ -339,6 +339,21 @@ class BoardTests(unittest.TestCase):
     def payload(self, active=None):
         return board.task_payloads([self.item], self.sources, active or [], self.cfg, self.start, self.end)[0]
 
+    def test_followup_date_belongs_to_the_same_action_not_another_deadline(self):
+        source = {'current_ids': ['E1'], 'messages': [{'evidence_id': 'E1', 'ts': stamp(16),
+                  'text': '차주 월요일(10/19)에는 출고될 수 있도록 금일 중으로 자료를 공유드리겠습니다.'}]}
+        self.assertEqual(board.required_followups(source), [])
+        source['messages'][0]['text'] = '12월 1주차이며 자료는 확정 시 공유드리겠습니다.'
+        self.assertEqual(board.required_followups(source), [], 'week number is not a calendar day')
+        source['messages'][0]['text'] = '10/19 기획안 공유 → 10/21 제작 착수 예정'
+        self.assertEqual(board.required_followups(source), [], 'different actions across an arrow cannot become a promise')
+        source['messages'][0]['text'] = '10/19(월)에 추가 공유드리겠습니다.'
+        self.assertEqual(board.required_followups(source)[0]['day'], 19)
+        source['messages'][0]['text'] = '10/16 금일 중 자료를 공유드리겠습니다.'
+        self.assertEqual(board.required_followups(source)[0]['day'], 16)
+        source['messages'][0]['text'] = '10/17 내일 중 자료를 전달드리겠습니다.'
+        self.assertEqual(board.required_followups(source)[0]['day'], 17)
+
     def test_followup_dates_support_korean_and_numeric_formats(self):
         import copy
         sources = copy.deepcopy(self.sources)

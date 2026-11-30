@@ -620,21 +620,38 @@ def audit_with_repair(sources, active, cfg, period, repair, proposed):
 
 def required_followups(source, period=None):
     required = []
+    dates = re.compile(r'(?<!\d)(\d{1,2})\s*(/|월\s*)(\d{1,2})(?:\s*일)?(?!\d|주)')
     for message in source['messages']:
         if message['evidence_id'] not in source.get('current_ids', []):
             continue
-        pattern = r'(\d{1,2})\s*(?:/|월\s*)(\d{1,2})(?:일)?[^\n.!?]{0,80}(?:공유|전달|테스트)[^\n.!?]{0,30}(?:예정|드리겠|하겠)'
-        for match in re.finditer(pattern, message.get('text', '')):
-            month, day = map(int, match.group(1, 2))
-            try:
-                reference = dt.date.fromisoformat(period['end']) if period and period.get('end') else None
-                actual = dt.date(reference.year if reference else 2000, month, day)
-            except ValueError:
-                continue
-            if reference and actual < reference:
-                continue
-            required.append({'sourceId': message['evidence_id'], 'month': month, 'day': day,
-                             'quote': match.group(0)})
+        posted = dt.datetime.fromtimestamp(float(message['ts']), KST).date()
+        for clause in re.split(r'[\n.!?;]|→', message.get('text', '')):
+            stamps = list(dates.finditer(clause))
+            for index, stamp in enumerate(stamps):
+                month, day = int(stamp[1]), int(stamp[3])
+                try:
+                    reference = dt.date.fromisoformat(period['end']) if period and period.get('end') else None
+                    actual = dt.date(reference.year if reference else posted.year, month, day)
+                except ValueError:
+                    continue
+                if reference and actual < reference:
+                    continue
+                # Another date or clause starts another action, not this promise.
+                stop = stamps[index + 1].start() if index + 1 < len(stamps) else len(clause)
+                segment = clause[stamp.end():stop]
+                action = re.search(r'(?P<context>[^\n.!?]{0,80}?)(?:공유|전달|테스트)[^\n.!?]{0,30}?(?:예정|드리겠|하겠)', segment)
+                if not action:
+                    continue
+                context = action['context']
+                relative = re.findall(r'금일|오늘|익일|내일|모레', context)
+                offsets = {'금일': 0, '오늘': 0, '익일': 1, '내일': 1, '모레': 2}
+                if relative and posted + dt.timedelta(days=offsets[relative[-1]]) != actual:
+                    continue
+                quote = clause[stamp.start():stamp.end() + action.end()]
+                if re.search(r'예정이었|계획이었|취소|철회', segment):
+                    continue
+                required.append({'sourceId': message['evidence_id'], 'month': month, 'day': day,
+                                 'quote': quote})
     return required
 
 
@@ -687,6 +704,10 @@ def validate_source_reviews(result, sources, cfg=None, period=None):
                                 + item.get('issue', []) + item.get('next', []))
                 return required['sourceId'] in item['evidenceIds'] and re.search(date_pattern, text)
             if not any(represents(item) for item in rows):
+                date_rows = sum(bool(re.search(date_pattern, ' '.join([item.get('due', ''), item.get('dueNote', ''), item.get('title', '')] + item.get('issue', []) + item.get('next', [])))) for item in rows)
+                print('Follow-up check: rows=' + str(len(rows)) + '; anchorRows='
+                      + str(sum(required['sourceId'] in item['evidenceIds'] for item in rows))
+                      + '; dateRows=' + str(date_rows) + '.', flush=True)
                 fail(key, 'A dated follow-up commitment is missing; preserve its action and date.',
                      requiredFollowup=required)
         # Explicit week-by-week assignments must survive as separate rows.
