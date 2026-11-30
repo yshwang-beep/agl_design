@@ -72,7 +72,7 @@ def run(now=None):
         raise RuntimeError('Unexpected reminder destination.')
     # Use the existing bot channel-history scope; no new channel-info permission.
     api('conversations.history', {'channel': CHANNEL, 'limit': 1})
-    if os.environ.get('GITHUB_EVENT_NAME') != 'schedule':
+    if os.environ.get('GITHUB_EVENT_NAME') != 'schedule' and os.environ.get('REMINDER_SEND_DATE') != now.date().isoformat():
         print('PASS: Reminder preflight verified; no Slack message sent.')
         return
     if now.weekday() != 0 or not dt.time(9, 5) <= now.time() < dt.time(10):
@@ -112,7 +112,7 @@ def self_test():
     assert '2025.12.29(월) – 01.04(일)' in notice_text(dt.date(2026, 1, 5))
     cfg = {'team_id': 'TEST', 'bot_user_id': 'BOT', 'core_channel_ids': [CHANNEL]}
     replies = [{'team_id': 'TEST', 'user_id': 'BOT'}, {'channel': {'is_channel': True}}]
-    with patch.dict(os.environ, {'BOARD_CONFIG': json.dumps(cfg), 'GITHUB_EVENT_NAME': 'workflow_dispatch'}), patch(__name__ + '.api', side_effect=replies) as client:
+    with patch.dict(os.environ, {'BOARD_CONFIG': json.dumps(cfg), 'GITHUB_EVENT_NAME': 'workflow_dispatch', 'REMINDER_SEND_DATE': ''}), patch(__name__ + '.api', side_effect=replies) as client:
         run(dt.datetime(2026, 11, 23, 9, 5, tzinfo=KST))
         assert client.call_count == 2 and not any(c.kwargs.get('write') for c in client.call_args_list)
     print('PASS: Reminder dates, exact format, group-only mention and read-only manual preflight.')
