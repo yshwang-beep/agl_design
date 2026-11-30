@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '5 0 * * 1'
   workflow_dispatch:
+    inputs:
+      send_date:
+        description: 'Send today only (YYYY-MM-DD); leave blank for read-only check'
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -20,6 +25,7 @@ jobs:
         run: python3 dashboard_reminder.py --self-test
       - name: Post the Monday dashboard check reminder
         env:
+          REMINDER_SEND_DATE: ${{ inputs.send_date || '' }}
           BOARD_CONFIG: ${{ secrets.BOARD_CONFIG }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
         run: python3 dashboard_reminder.py
