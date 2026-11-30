@@ -339,6 +339,28 @@ class BoardTests(unittest.TestCase):
     def payload(self, active=None):
         return board.task_payloads([self.item], self.sources, active or [], self.cfg, self.start, self.end)[0]
 
+    def test_followup_dates_support_korean_and_numeric_formats(self):
+        import copy
+        sources = copy.deepcopy(self.sources)
+        source = sources[self.key]
+        source['messages'][1]['text'] = '11/23(월)에 추가 공유드리겠습니다.'
+        item = copy.deepcopy(self.item)
+        item['next'] = ['11월 23일 추가 공유']
+        result = {'sourceReviews': [{'sourceKey': self.key, 'items': [item],
+                  'exclusionReason': '', 'exclusionEvidenceId': ''}]}
+        for value in ['11월 23일 추가 공유', '2026년 11월 23일 추가 공유', '11. 23. 추가 공유', '2026-11-23 추가 공유']:
+            item['next'] = [value]
+            self.assertEqual(board.validate_source_reviews(result, sources), [item])
+        item['next'] = ['11월 24일 추가 공유']
+        with self.assertRaises(board.CoverageAuditError):
+            board.validate_source_reviews(result, sources)
+        source['messages'][1]['text'] = '11월 23일에 추가 공유드리겠습니다.'
+        self.assertEqual(board.required_followups(source)[0]['day'], 23)
+        item['next'] = ['11월 23일 추가 공유']
+        item['evidenceIds'] = ['E1']
+        with self.assertRaises(board.CoverageAuditError):
+            board.validate_source_reviews(result, sources)
+
     def test_large_human_rename_uses_history_without_model_id(self):
         old = {'id': 'saved', 'title': '브랜드 경험 개선안', 'localEdited': True,
                'link': self.cfg['workspace_url'] + '/archives/CTEST/p' + stamp(13).replace('.', ''),

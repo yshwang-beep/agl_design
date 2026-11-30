@@ -618,6 +618,26 @@ def audit_with_repair(sources, active, cfg, period, repair, proposed):
             print('Source coverage repair required: ' + str(len(error.failures)) + ' check(s).', flush=True)
 
 
+def required_followups(source, period=None):
+    required = []
+    for message in source['messages']:
+        if message['evidence_id'] not in source.get('current_ids', []):
+            continue
+        pattern = r'(\d{1,2})\s*(?:/|월\s*)(\d{1,2})(?:일)?[^\n.!?]{0,80}(?:공유|전달|테스트)[^\n.!?]{0,30}(?:예정|드리겠|하겠)'
+        for match in re.finditer(pattern, message.get('text', '')):
+            month, day = map(int, match.group(1, 2))
+            try:
+                reference = dt.date.fromisoformat(period['end']) if period and period.get('end') else None
+                actual = dt.date(reference.year if reference else 2000, month, day)
+            except ValueError:
+                continue
+            if reference and actual < reference:
+                continue
+            required.append({'sourceId': message['evidence_id'], 'month': month, 'day': day,
+                             'quote': match.group(0)})
+    return required
+
+
 def validate_source_reviews(result, sources, cfg=None, period=None):
     """Require each source once and ground nested tasks in that exact thread."""
     seen, items, failures = set(), [], []
@@ -658,29 +678,17 @@ def validate_source_reviews(result, sources, cfg=None, period=None):
                         for f in item['roleFacts'])):
                     fail(key, 'An owner requires an exact, direct assignment or own-work quotation.')
             items.append(item)
-        # A dated future commitment must not disappear behind a completed PDF.
-        for message in source['messages']:
-            if message['evidence_id'] not in source.get('current_ids', []):
-                continue
-            for match in re.finditer(r'(\d{1,2})/(\d{1,2})[^\n.!?]{0,80}(?:공유|전달|테스트)[^\n.!?]{0,30}(?:예정|드리겠|하겠)', message.get('text', '')):
-                month, day = map(int, match.group(1, 2))
-                if not (1 <= month <= 12 and 1 <= day <= 31):
-                    continue
-                if period and period.get('end'):
-                    reference = dt.date.fromisoformat(period['end'])
-                    try:
-                        if dt.date(reference.year, month, day) < reference:
-                            continue
-                    except ValueError:
-                        continue
-                date_pattern = rf'(?<!\d)(?:\d{{4}}-)?0?{month}(?:/|-|\.)0?{day}(?!\d)'
-                def represents(item):
-                    text = ' '.join([item.get('due', ''), item.get('dueNote', ''), item.get('title', '')]
-                                    + item.get('issue', []) + item.get('next', []))
-                    return message['evidence_id'] in item['evidenceIds'] and re.search(date_pattern, text)
-                if not any(represents(item) for item in rows):
-                    fail(key, 'A dated follow-up commitment is missing; preserve its action and date.',
-                         requiredFollowup={'sourceId': message['evidence_id'], 'month': month, 'day': day})
+        # All supported display formats denote the same grounded date.
+        for required in required_followups(source, period):
+            month, day = required['month'], required['day']
+            date_pattern = rf'(?<!\d)(?:\d{{4}}\s*[-./년]\s*)?0?{month}\s*(?:/|-|\.|월)\s*0?{day}(?:\s*일)?(?!\d)'
+            def represents(item):
+                text = ' '.join([item.get('due', ''), item.get('dueNote', ''), item.get('title', '')]
+                                + item.get('issue', []) + item.get('next', []))
+                return required['sourceId'] in item['evidenceIds'] and re.search(date_pattern, text)
+            if not any(represents(item) for item in rows):
+                fail(key, 'A dated follow-up commitment is missing; preserve its action and date.',
+                     requiredFollowup=required)
         # Explicit week-by-week assignments must survive as separate rows.
         for assignment in required_week_assignments(source, cfg or {}):
             week, actor = assignment['week'], assignment['actor']
@@ -696,7 +704,7 @@ def validate_source_reviews(result, sources, cfg=None, period=None):
 
 COVERAGE_RULES = """독립적인 누락 검토를 수행한다. proposedItems는 정답이 아닌 초안이다.
 원문 본문부터 마지막 댓글까지 다시 읽고, 주차·차수·산출물별로 누락 및 잘못된 담당을 수정한다.
-완료된 공유·전달 사실과 날짜가 명시된 후속 테스트·추가 공유 약속을 모두 보존한다. 별도 산출물·일정이면 같은 프로젝트의 후속 업무로 분리하며, 다음 주 일정이라는 이유로 제외하지 않는다. repair.requiredFollowup의 날짜와 행동을 반드시 복구한다.
+완료된 공유·전달 사실과 날짜가 명시된 후속 테스트·추가 공유 약속을 모두 보존한다. 별도 산출물·일정이면 같은 프로젝트의 후속 업무로 분리하며, 다음 주 일정이라는 이유로 제외하지 않는다. requiredFollowups와 repair.requiredFollowup의 원문 날짜·행동·sourceId를 반드시 보존한다. 날짜는 YYYY-MM-DD, MM/DD, M월 D일 모두 허용하지만 원문의 해당 evidence_id를 반드시 포함한다.
 이번 요청에는 하나의 완전한 스레드만 있다. 응답에는 items, exclusionReason, exclusionEvidenceId만 반환한다.
 items에 이 스레드의 검토 완료된 업무 전체를 직접 반환한다. 모든 item의 sourceKey는 입력의 유일한 sourceKey와 같다.
 별도 연결표나 행 번호는 만들지 않는다. 3주차·4주차처럼 담당이 다르면 각각의 업무로 반환한다.
@@ -725,6 +733,7 @@ def summarize_batch(sources, active, cfg, period, repair=None, audit_items=None)
         data['proposedItems'] = audit_items
         data['verifiedOwnerProofs'] = owner_proof_catalog(sources, cfg)
         data['requiredWeeklyAssignments'] = required_week_assignments(next(iter(sources.values())), cfg)
+        data['requiredFollowups'] = required_followups(next(iter(sources.values())), period)
     if len(json.dumps(data, ensure_ascii=False)) > 280000:
         raise Stop('Model input exceeds budget; no silent truncation.')
     model = cfg.get('_model') or os.environ.get('OPENAI_MODEL', 'gpt-4.1')

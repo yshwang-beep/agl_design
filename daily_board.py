@@ -380,7 +380,7 @@ def execute(now=None):
         raise board.Stop('Unknown daily phase.')
     backfill = phase == 'backfill'
     cfg['_monday_review'] = (now.astimezone(board.KST).weekday() == 0
-                              and os.environ.get('GITHUB_EVENT_NAME') == 'schedule'
+                              and (os.environ.get('GITHUB_EVENT_NAME') == 'schedule' or phase == 'validate')
                               and not backfill)
     publish = (phase != 'compare' and os.environ.get('BOARD_ENABLED') == 'true' and os.environ.get('PUBLISH') == 'true'
                and (os.environ.get('GITHUB_EVENT_NAME') == 'schedule' or backfill))
@@ -458,6 +458,12 @@ def execute(now=None):
         tasks, note = draft(analyzed, active, cfg, period, reviewed_from, end)
         tasks = collapse_daily_tasks(tasks)
         if not publish:
+            linked = [t for t in tasks if t.get('sourceTaskId')]
+            edited_ids = {t['id'] for t in active if t.get('localEdited')}
+            print('Identity validation: linked=' + str(len(linked))
+                  + '; humanEditedLinked=' + str(sum(t['sourceTaskId'] in edited_ids for t in linked))
+                  + '; groundedNewScopes=' + str(sum(bool(t.get('newTaskProof')) for t in tasks))
+                  + '; reviewNote=' + str(bool(note)).lower(), flush=True)
             print('PASS: Daily draft validated without writes: ' + date_string + '; tasks=' + str(len(tasks)), flush=True)
             continue
         if not backfill:
