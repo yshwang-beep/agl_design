@@ -201,6 +201,9 @@ def source_references(task):
     refs = set()
     links = [task.get('link', '')]
     links.extend(link if isinstance(link, str) else link.get('url', '') for link in task.get('sourceLinks', []))
+    for old in task.get('identityHistory', []):
+        links.append(old.get('link', ''))
+        links.extend(v if isinstance(v, str) else v.get('url', '') for v in old.get('sourceLinks', []))
     for link in links:
         for found in re.finditer(r'https://[^\s<>]+/archives/([CG][A-Z0-9]+)/p(\d{16,})([^\s<>|]*)', link):
             channel, stamp, suffix = found.groups()
@@ -364,7 +367,8 @@ localEdited=true의 수정 내용은 확정 기준이다. 새 원문과 다르�
 개인 DM, HR/지원자/인사/출퇴근/휴가/자격증명 또는 무관한 부서 업무는 보고하지 않는다. 이전 AI 보고서는 사실 근거가 아니다.
 이번 보고기간 중 실제 진행·수정·전달·완료한 디자인 업무와 직접 협업만 포함한다. 완료된 업무도 포함한다.
 현재 근거 없는 기존 미완료 업무는 서버가 이월하므로 새로 만들지 않는다. 기존 사람이 수정한 값이 오래된 원문보다 우선한다.
-sourceTaskId는 같은 기존 산출물일 때만 기존 id를 선택하고 기존 제목을 그대로 유지한다. 별개 신규 산출물은 빈 문자열로 둔다. 제목만 같다고 연결하지 않는다.
+sourceTaskId는 같은 기존 산출물일 때만 기존 id를 선택하고 기존 제목을 그대로 유지한다. identityHistory의 이전 제목·내용·근거와 현재 수정값을 함께 대조한다. 대폭 이름 변경만으로 새 업무를 만들지 않는다. 별개 신규 산출물은 빈 문자열로 둔다. 제목만 같거나 스레드만 같다고 연결하지 않는다.
+같은 스레드의 기존 업무와 구별되는 신규 산출물은 newTaskLabel에 원문에 그대로 나오는 구체적 산출물/회차 표현, newTaskFact에 별도·신규·추가 요청의 정확한 근거를 반환한다. 기존 업무나 그 수정 이력의 제목·내용에 이미 있는 범위는 신규가 아니다. 기존/신규 판단이 모호하면 sourceTaskId를 비우고 newTaskLabel과 newTaskFact도 비워 연결 확인 대상으로 남긴다. 그럴듯한 신규 근거를 만들지 않는다.
 owners는 명시적 담당/직접 작업 요청 또는 본인의 작업 선언으로만 정한다. 단순 멘션,cc,참고,반응은 역할 근거가 아니다.
 requester도 직접 요청한 사람만. 불명확한 owners는 [],requester는 빈 문자열. configured designers 외 사람은 owners에 넣지 않는다.
 completionScope는 design/publication/production/unknown 중 실제 행의 범위다. 디자인 산출물과 MD 게시/입고는 별개다.
@@ -402,7 +406,8 @@ def board_schema(sources, active, cfg):
         # Message references are validated against the actual source after the
         # response. Enumerating them twice can exceed the provider schema limit.
         'evidenceIds': {'type': 'array', 'items': string},
-        'roleFacts': {'type': 'array', 'items': role}, 'completionFact': proof, 'progressFact': proof})
+        'roleFacts': {'type': 'array', 'items': role}, 'completionFact': proof, 'progressFact': proof,
+        'newTaskLabel': string, 'newTaskFact': proof})
     for key in ('issue', 'next', 'decision'):
         fields[key] = {'type': 'array', 'items': string}
     item = {'type': 'object', 'properties': fields, 'required': list(fields), 'additionalProperties': False}
@@ -413,7 +418,7 @@ def board_schema(sources, active, cfg):
 def baseline_context(active):
     fields = ('id', 'originalTaskId', 'sourceTaskId', 'title', 'status', 'owner', 'requester',
               'collaborators', 'chapter', 'due', 'dueNote', 'progress', 'issue', 'next', 'decision',
-              'link', 'sourceDate', 'sourcePeriod', 'reviewed', 'verification', 'localEdited')
+              'link', 'sourceLinks', 'sourceDate', 'sourcePeriod', 'reviewed', 'verification', 'localEdited', 'identityHistory')
     return [{k: t[k] for k in fields if k in t} for t in active
             if not SENSITIVE.search('\n'.join(str(t.get(k, '')) for k in fields))]
 
@@ -902,13 +907,14 @@ def task_payloads(items, sources, active, cfg, start, end):
         title = item['title'].strip()
         if not source_id:
             # Recover an omitted ID only for a unique, identical title and source.
-            matches = [t for t in active if t['title'].strip() == title
+            matches = [t for t in active if any(v.get('title', '').strip() == title
+                       for v in [t] + t.get('identityHistory', []))
                        and accepted_refs.intersection(source_references(t))]
             if len(matches) == 1:
                 source_id = matches[0]['id']
         if source_id:
             old = existing.get(source_id)
-            if not old or not accepted_refs.intersection(source_references(old)) or not same_deliverable_title(title, old['title'].strip()):
+            if not old or not accepted_refs.intersection(source_references(old)) or not any(same_deliverable_title(title, v.get('title', '').strip()) for v in [old] + old.get('identityHistory', [])):
                 # Repair the proposed association; never manufacture another row
                 # alongside the existing unfinished task when linkage fails.
                 raise Stop('Existing task linkage requires source and deliverable verification.')
@@ -918,7 +924,25 @@ def task_payloads(items, sources, active, cfg, start, end):
         chapters = list(dict.fromkeys(item['chapters'])) or ['확인 필요']
         if any(c not in {'온라인', '오프라인', '공통', '확인 필요'} for c in chapters):
             raise Stop('Invalid board chapter.')
+        new_proof = None
+        if not source_id:
+            fact, label = item.get('newTaskFact') or {}, item.get('newTaskLabel', '').strip()
+            message = messages.get(fact.get('sourceId'))
+            quote = fact.get('quote', '').strip()
+            compact = lambda value: re.sub(r'\s', '', unicodedata.normalize('NFKC', value))
+            related = [t for t in active if accepted_refs.intersection(source_references(t))]
+            known = [v for t in related for v in [t] + t.get('identityHistory', [])]
+            if (message and fact.get('sourceId') in item['evidenceIds']
+                    and start.timestamp() <= float(message['ts']) < end.timestamp()
+                    and 2 <= len(compact(label)) <= 60 and 0 < len(quote) <= 500
+                    and quote in message['text'] and compact(label) in compact(quote)
+                    and compact(label) in compact(title)
+                    and re.search(r'별도|신규|추가|새로운|새\s|다음\s*회차|\d+\s*차', quote)
+                    and not any(compact(label) in compact(v.get(k, '')) for v in known
+                                for k in ('title', 'issue', 'next', 'decision'))):
+                new_proof = {'label': label, 'quote': quote, 'channelId': source['channel_id'], 'ts': message['ts']}
         payload.append({'sourceTaskId': source_id or None, 'title': title,
+            **({'newTaskProof': new_proof} if new_proof else {}),
             'owner': ', '.join(people[o] for o in dict.fromkeys(owners)) or '확인 필요',
             'requester': people.get(requester, '확인 필요'), 'status': status,
             'chapter': ', '.join(chapters), 'collaborators': ', '.join(people[c] for c in dict.fromkeys(item['collaborators'])
@@ -967,7 +991,7 @@ def reviewed_fallback(items, sources, active, cfg, start, end):
         if item.get('sourceTaskId'):
             deferred += 1  # Failed existing-task validation must not become a duplicate.
             continue
-        safe = dict(item, title=title, sourceTaskId='', owners=[], requester='', collaborators=[],
+        safe = dict(item, title=title, sourceTaskId='', newTaskLabel='', newTaskFact={}, owners=[], requester='', collaborators=[],
                     status='확인 필요', chapters=['확인 필요'], due='', dueNote='일정 확인 필요',
                     progress='', evidenceIds=[current[-1]['evidence_id']], roleFacts=[],
                     completionScope='unknown', completionFact={'sourceId':'','quote':''},

@@ -339,6 +339,36 @@ class BoardTests(unittest.TestCase):
     def payload(self, active=None):
         return board.task_payloads([self.item], self.sources, active or [], self.cfg, self.start, self.end)[0]
 
+    def test_large_human_rename_uses_history_without_model_id(self):
+        old = {'id': 'saved', 'title': '브랜드 경험 개선안', 'localEdited': True,
+               'link': self.cfg['workspace_url'] + '/archives/CTEST/p' + stamp(13).replace('.', ''),
+               'identityHistory': [{'title': self.item['title'], 'issue': '이전 내용'}]}
+        row = self.payload([old])
+        self.assertEqual(row['sourceTaskId'], 'saved')
+        self.assertEqual(row['title'], old['title'])
+        self.assertEqual(board.baseline_context([old])[0]['identityHistory'], old['identityHistory'])
+        old['id'] = 'other'
+        duplicate = dict(old, id='saved')
+        rows = board.task_payloads([self.item], self.sources, [old, duplicate], self.cfg, self.start, self.end)
+        self.assertIsNone(rows[0]['sourceTaskId'], 'ambiguous history must not choose either task')
+
+    def test_separate_scope_requires_exact_current_source_quote(self):
+        import copy
+        sources = copy.deepcopy(self.sources)
+        sources[self.key]['messages'][1]['text'] += ' 별도 패키지 신규 제작 부탁드립니다.'
+        item = dict(self.item, title='신규 패키지', newTaskLabel='패키지',
+                    newTaskFact={'sourceId': 'E2', 'quote': '별도 패키지 신규 제작 부탁드립니다.'})
+        old = {'id': 'saved', 'title': '브랜드 배너',
+               'link': self.cfg['workspace_url'] + '/archives/CTEST/p' + stamp(13).replace('.', '')}
+        def build():
+            return board.task_payloads([item], sources, [old], self.cfg, self.start, self.end)[0]
+        self.assertEqual(build()['newTaskProof']['ts'], stamp(16))
+        item['newTaskFact']['quote'] = '별도 패키지 신규 제작해주세요.'
+        self.assertNotIn('newTaskProof', build(), 'invented quotation cannot authorize a new row')
+        item['newTaskFact']['quote'] = '별도 패키지 신규 제작 부탁드립니다.'
+        old['identityHistory'] = [{'title': '기존 패키지'}]
+        self.assertNotIn('newTaskProof', build(), 'renamed scope is not a separate deliverable')
+
     def test_previous_monday_0900_through_sunday_fractional_second(self):
         self.assertEqual(self.period, {'start': '2026-10-12', 'end': '2026-10-18'})
         self.assertEqual(self.start, dt.datetime(2026, 10, 12, 9, tzinfo=board.KST))
