@@ -25,6 +25,9 @@ SENSITIVE = re.compile(r'주민등록|주민번호|연봉|급여|인사평가|�
 WORK = re.compile(r'디자인|시안|배너|썸네일|랜딩|가이드|리플렛|브로슈어|포스터|인쇄|패키지|로고|'
                   r'타이포|피그마|figma|graphic|design|제작|수정|검토|승인|전달|요청|진행|완료', re.I)
 AUTOMATED = re.compile(r'이번 주 디자인 업무 현황|디자인팀 주간 업무 취합 업데이트')
+WEEKLY_STATUS = re.compile(
+    r'^\s*(?:[#*]\s*)*브랜드\s*디자인\s*챕터\s*주간\s*업무\s*진행\s*현황(?=\s|[-:|]|$)'
+)
 
 
 class Rejected(Stop):
@@ -222,7 +225,8 @@ def visible_message(message, cfg):
     return (isinstance(text, str) and bool(text.strip()) and not message.get('bot_id')
             and message.get('user') != cfg['bot_user_id']
             and message.get('subtype') not in {'channel_join', 'channel_leave', 'message_deleted'}
-            and not AUTOMATED.search(text) and not SENSITIVE.search(text))
+            and not AUTOMATED.search(text) and not WEEKLY_STATUS.match(text)
+            and not SENSITIVE.search(text))
 
 
 def relevant_thread(messages, cfg, core, keywords):
@@ -308,6 +312,8 @@ def collect_sources(slack, cfg, snapshot, start, end):
             root_stamp = messages[0].get('thread_ts', messages[0].get('ts', stamp))
             processed.add((channel_id, stamp))
             processed.update((channel_id, alias) for alias in aliases.get(stamp, set()))
+            if WEEKLY_STATUS.match(messages[0].get('text', '')):
+                continue
             safe = [m for m in messages if float(m['ts']) < end.timestamp()
                     and float(m.get('edited', {}).get('ts', m['ts'])) < end.timestamp()
                     and visible_message(m, cfg)]
