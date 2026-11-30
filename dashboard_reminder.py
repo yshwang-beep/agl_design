@@ -62,6 +62,12 @@ def api(method, params=None, write=False):
             raise RuntimeError('Slack HTTP request failed; verify delivery before retrying.') from None
 
 
+def same_notice(actual, expected):
+    # Slack stores standard Unicode emoji using its colon shortcode.
+    normalize = lambda value: value.replace('🔗', ':link:').replace('\r\n', '\n').strip()
+    return normalize(actual) == normalize(expected)
+
+
 def run(now=None):
     now = now or dt.datetime.now(KST)
     cfg = json.loads(os.environ['BOARD_CONFIG'])
@@ -82,7 +88,7 @@ def run(now=None):
     cursor = None
     for _ in range(100):
         page = api('conversations.history', {'channel': CHANNEL, 'oldest': oldest, 'limit': 100, **({'cursor': cursor} if cursor else {})})
-        if any(m.get('text') == text for m in page.get('messages', [])):
+        if any(same_notice(m.get('text', ''), text) for m in page.get('messages', [])):
             print('PASS: Existing exact reminder reused; no duplicate sent.')
             return
         cursor = page.get('response_metadata', {}).get('next_cursor')
@@ -98,7 +104,7 @@ def run(now=None):
     if sent.get('channel') != CHANNEL or not sent.get('ts'):
         raise RuntimeError('Reminder outcome uncertain; verify before retrying.')
     verified = api('conversations.history', {'channel': CHANNEL, 'oldest': sent['ts'], 'latest': sent['ts'], 'inclusive': 'true', 'limit': 1})
-    if not any(m.get('ts') == sent['ts'] and m.get('text') == text for m in verified.get('messages', [])):
+    if not any(m.get('ts') == sent['ts'] and same_notice(m.get('text', ''), text) for m in verified.get('messages', [])):
         raise RuntimeError('Reminder readback failed; verify before retrying.')
     print('PASS: Monday dashboard reminder delivered and read back.')
 
@@ -107,6 +113,7 @@ def self_test():
     from unittest.mock import patch
     text = notice_text(dt.date(2026, 11, 23))
     assert '2026.11.16(월) – 11.22(일)' in text
+    assert same_notice(text.replace('🔗', ':link:'), text)
     assert GROUP in text and '<@' not in text and '(cc.' not in text
     assert all(s in text for s in ['1. *보고 기간:*', '2. *수정 기한:*', '3. *주요 점검 항목*', '다음 액션(Next Action)'])
     assert '2025.12.29(월) – 01.04(일)' in notice_text(dt.date(2026, 1, 5))
