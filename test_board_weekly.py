@@ -630,6 +630,33 @@ class BoardTests(unittest.TestCase):
         self.assertFalse(board.visible_message({'text': '휴가 신청합니다.', 'user': 'UTEST1'}, self.cfg))
         self.assertFalse(board.visible_message({'text': '디자인 업무', 'bot_id': 'BBOT'}, self.cfg))
 
+    def test_weekly_status_recap_is_not_a_new_task_source(self):
+        recap = '#브랜드 디자인챕터 주간 업무 진행 현황 - <@UCEO>\n전주 11/16~11/20 | 금주 11/23~11/27\n① 샘플 패키지 검수·확인 대기'
+        self.assertFalse(board.visible_message({'text': recap, 'user': 'UTEST1'}, self.cfg))
+        self.assertFalse(board.visible_message({'text': '** #브랜드 디자인 챕터 주간 업무 진행 현황 | 금주 계획', 'user': 'UTEST1'}, self.cfg))
+        self.assertTrue(board.visible_message({'text': '샘플 패키지 검수 요청', 'user': 'UTEST1'}, self.cfg))
+        self.assertTrue(board.visible_message({'text': '아래 주간 업무 진행 현황을 참고해 패키지 시안을 수정해 주세요.', 'user': 'UTEST1'}, self.cfg))
+
+    def test_weekly_status_thread_replies_are_not_collected_as_new_tasks(self):
+        slack = MagicMock()
+        root, reply = stamp(1), stamp(15)
+        recap = '#브랜드 디자인챕터 주간 업무 진행 현황 - 금주 계획'
+        def pages(method, params, key='messages'):
+            if method == 'conversations.list':
+                return [{'id': 'CTEST'}]
+            if method == 'conversations.history':
+                return [{'ts': root, 'user': 'UTEST1', 'text': recap,
+                         'reply_count': 1, 'latest_reply': reply}]
+            return [{'ts': root, 'user': 'UTEST1', 'text': recap},
+                    {'ts': reply, 'thread_ts': root, 'user': 'UTEST2',
+                     'text': '패키지 디자인 수정을 진행하겠습니다.'}]
+        slack.pages.side_effect = pages
+        slack.call.return_value = {'channel': {'id': 'CTEST', 'is_private': False}}
+        sources, coverage = board.collect_sources(
+            slack, self.cfg, {'activeTasks': []}, self.start, self.end)
+        self.assertEqual(sources, {})
+        self.assertEqual(coverage['threadCount'], 0)
+
     def notice_state(self, state='none'):
         return {'status': 'committed', 'runId': '123', 'period': self.period, 'notice': {'state': state}}
 
