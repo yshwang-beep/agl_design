@@ -1,13 +1,13 @@
 name: Monday dashboard check reminder
 on:
   schedule:
-    - cron: '5 0 * * 1'
+    - cron: '23 3,15 * * *'
   workflow_dispatch:
     inputs:
-      send_date:
-        description: 'Send today only (YYYY-MM-DD); leave blank for read-only check'
-        type: string
-        default: ''
+      register:
+        description: 'Create missing Slack reservations for the next eight Mondays'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -21,11 +21,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify reminder format and safe manual mode
+      - name: Verify reservation coverage and duplicate prevention
         run: python3 dashboard_reminder.py --self-test
-      - name: Post the Monday dashboard check reminder
+      - name: Maintain eight weeks of Slack-owned Monday 09:05 KST reservations
         env:
-          REMINDER_SEND_DATE: ${{ inputs.send_date || '' }}
+          REMINDER_REGISTER: ${{ inputs.register == true && 'true' || 'false' }}
           BOARD_CONFIG: ${{ secrets.BOARD_CONFIG }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
         run: python3 dashboard_reminder.py
