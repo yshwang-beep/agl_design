@@ -225,12 +225,50 @@ def source_references(task):
     return refs
 
 
+
+def reference_digest(text):
+    """Human-posted automation digests are not original assignment evidence."""
+    signed = bool(re.search(r'다음을 사용하여 보냄|:robot_face:|🤖', text))
+    return bool(signed and re.search(r'이번\s*주\s*(?:마무리한\s*일|\d+건\s*마무리)|다음\s*주\s*챙길\s*핵심\s*일|금요일\s*카드', text))
+
+
+def inferred_chapters(title):
+    """Classify concrete deliverables, without guessing from a person's name."""
+    online = bool(re.search(r'PDP|상세\s*페이지|배너|썸네일|SNS|인스타|웹\s*디자인|위젯|HTML', title, re.I))
+    offline = bool(re.search(r'패키지|카톤|슬리브|인박스|리플렛|쇼카드|명함|VMD|인쇄|전개도', title, re.I))
+    return ['공통'] if online and offline else ['온라인'] if online else ['오프라인'] if offline else ['확인 필요']
+
+
+def actual_completion_date(message, quote):
+    """Only a date tied to completed work; never a generic message/deadline date."""
+    posted = dt.datetime.fromtimestamp(float(message['ts']), KST).date()
+    dates = set()
+    for clause in re.split(r'[\n;]|(?<=[.!?。])\s+', quote):
+        if not (weekly_completion(clause) or explicit_completion(clause)):
+            continue
+        if re.search(r'예정|마감|까지|목표|미완료|완료\s*(?:전|후)', clause):
+            continue
+        for m in re.finditer(r'(?<!\d)(?:(20\d{2})\s*[년./-]\s*)?(\d{1,2})\s*[월./-]\s*(\d{1,2})\s*일?(?!\d)', clause):
+            try:
+                value=dt.date(int(m[1] or posted.year), int(m[2]), int(m[3]))
+                if not m[1] and value > posted and value.month-posted.month > 6:
+                    value=value.replace(year=posted.year-1)
+                if value <= posted:
+                    dates.add(value.isoformat())
+            except ValueError:
+                pass
+        for pattern, days in [(r'오늘|금일',0),(r'어제|전일',1),(r'그제|그저께',2)]:
+            if re.search(pattern,clause):
+                dates.add((posted-dt.timedelta(days=days)).isoformat())
+    return next(iter(dates)) if len(dates)==1 else ''
+
+
 def visible_message(message, cfg):
     text = message.get('text', '')
     return (isinstance(text, str) and bool(text.strip()) and not message.get('bot_id')
             and message.get('user') != cfg['bot_user_id']
             and message.get('subtype') not in {'channel_join', 'channel_leave', 'message_deleted'}
-            and not AUTOMATED.search(text) and not WEEKLY_STATUS.match(text)
+            and not reference_digest(text) and not AUTOMATED.search(text) and not WEEKLY_STATUS.match(text)
             and not SENSITIVE.search(text))
 
 
@@ -384,7 +422,7 @@ issue 최대3줄,next 최대2줄,decision 최대2줄의 짧은 항목 배열이�
 각 업무는 실제 sources의sourceKey와 이번기간에해당하는 current_ids중 최소한하나의 evidenceIds를 반환한다.
 roleFacts에는 kind(owner/requester/collaborator),actor,sourceId,quote를 담는다. quote는 해당 원문에 실제 존재하는 직접배정/직접요청/실제협업 문구다.
 completionFact/progressFact는 {sourceId,quote}; 근거 없으면 두값모두빈문자열이다. 완료 상태에는 completionFact가필수이다.
-collaborators는명시적협업자만,chapters는 온라인/오프라인/공통 중원문근거로분류하며불명확하면확인필요.
+collaborators는명시적협업자만,chapters는 산출물 기준으로 분류한다. PDP·상세페이지·배너·썸네일·SNS·위젯·HTML은 온라인, 패키지·카톤·슬리브·명함·쇼카드·인쇄·VMD는 오프라인, 양쪽 제작이 명시되면 공통이다. 동일 기존 업무의 확정 분류·담당은 새 근거가 없다고 확인 필요로 지우지 않는다. 이름: 업무, 담당자: 이름 같은 명시적 분장도 owner 근거다. 다른 AI의 주간 요약·완료 목록은 신규 업무 원문으로 취합하지 않는다.
 items가없으면빈배열이다. repair가있으면 지적된근거오류를수정한전체초안을다시반환한다.'''
 
 
@@ -813,6 +851,14 @@ def direct_role(fact, messages, directory=None):
         for alias in {name, name[1:] if len(name) == 3 else name}:
             if len(alias) >= 2 and sum(p['name'].split('_')[0].endswith(alias) for p in directory) == 1:
                 mentioned |= bool(re.search(re.escape(alias) + r'\s*님', quote))
+    if directory and kind == 'owner':
+        person = next((p for p in directory if p['id'] == actor), None)
+        name = person.get('name', '').split('_')[0] if person else ''
+        if name and sum(p['name'].split('_')[0] == name for p in directory) == 1:
+            token = r'(?:<@' + re.escape(actor) + r'(?:\|[^>]+)?>|' + re.escape(name) + r'(?:님)?)'
+            if (re.search(r'(?:담당자?|제작자?|작업자?)\s*[:：]\s*[*\s]*' + token + r'(?![가-힣A-Za-z])', quote)
+                    or re.search(r'^\s*[-•*\s]*' + token + r'\s*[*\s]*[:：]\s*\S', quote)):
+                return True
     if kind == 'requester':
         return bool((message.get('user') == actor and re.search(r'부탁드립니다|요청드립니다|해\s*주세요|가능할까요', quote))
                     or (mentioned and re.search(r'요청자\s*[:：]', quote)))
@@ -954,6 +1000,18 @@ def task_payloads(items, sources, active, cfg, start, end):
         if SENSITIVE.search('\n'.join([title, item['dueNote']] + list(fields.values()))):
             raise Stop('Sensitive material detected in board draft.')
         chapters = list(dict.fromkeys(item['chapters'])) or ['확인 필요']
+        previous = existing.get(source_id, {}) if source_id else {}
+        if not owners and previous.get('owner') not in (None, '', '확인 필요'):
+            # Retain an established role on the same verified task. A newer
+            # explicit assignment still wins; a missing quotation cannot erase it.
+            names = {name.strip() for name in previous['owner'].split(',')}
+            owners = [actor for actor, name in people.items() if actor in designers and name in names]
+        if chapters == ['확인 필요']:
+            old_chapters = previous.get('chapter', '').split(', ')
+            chapters = old_chapters if old_chapters and all(c in {'온라인','오프라인','공통'} for c in old_chapters) else inferred_chapters(title)
+        completed_date = actual_completion_date(completion, item['completionFact']['quote']) if status == '완료' and completion_valid else ''
+        if status == '완료' and not completed_date:
+            verification.append('실제 완료일 확인 필요')
         if any(c not in {'온라인', '오프라인', '공통', '확인 필요'} for c in chapters):
             raise Stop('Invalid board chapter.')
         new_proof = None
@@ -977,6 +1035,7 @@ def task_payloads(items, sources, active, cfg, start, end):
             **({'newTaskProof': new_proof} if new_proof else {}),
             'owner': ', '.join(people[o] for o in dict.fromkeys(owners)) or '확인 필요',
             'requester': people.get(requester, '확인 필요'), 'status': status,
+            **({'completedDate': completed_date} if completed_date else {}),
             'chapter': ', '.join(chapters), 'collaborators': ', '.join(people[c] for c in dict.fromkeys(item['collaborators'])
                 if c in people and any(f['kind'] == 'collaborator' and f['actor'] == c and direct_role(f, messages, directory) for f in item['roleFacts'])),
             'due': due_value, 'dueNote': due_note, 'progress': progress, 'reviewed': 'no',
