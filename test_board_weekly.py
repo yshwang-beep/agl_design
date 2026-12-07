@@ -704,10 +704,21 @@ class BoardTests(unittest.TestCase):
         self.assertTrue(board.visible_message({'text': '샘플 패키지 검수 요청', 'user': 'UTEST1'}, self.cfg))
         self.assertTrue(board.visible_message({'text': '아래 주간 업무 진행 현황을 참고해 패키지 시안을 수정해 주세요.', 'user': 'UTEST1'}, self.cfg))
 
+    def test_dated_weekly_status_recaps_are_excluded(self):
+        for heading in [
+            '*#브랜드 디자인챕터 11월 5주차 주간 업무 진행 현황*',
+            '#브랜드 디자인 챕터 2026년 12월 1주차 주간 업무 진행 현황',
+            '** #브랜드 디자인챕터 12월 주간 업무 진행 현황 | 금주 계획',
+            '#브랜드 디자인챕터 5주차 주간 업무 진행 현황',
+        ]:
+            with self.subTest(heading=heading):
+                self.assertFalse(board.visible_message({'text': heading + '\n패키지 디자인 제작', 'user': 'UTEST1'}, self.cfg))
+        self.assertTrue(board.visible_message({'text': '패키지 디자인 요청\n#브랜드 디자인챕터 11월 5주차 주간 업무 진행 현황 참고', 'user': 'UTEST1'}, self.cfg))
+
     def test_weekly_status_thread_replies_are_not_collected_as_new_tasks(self):
         slack = MagicMock()
         root, reply = stamp(1), stamp(15)
-        recap = '#브랜드 디자인챕터 주간 업무 진행 현황 - 금주 계획'
+        recap = '*#브랜드 디자인챕터 11월 5주차 주간 업무 진행 현황* - 금주 계획'
         def pages(method, params, key='messages'):
             if method == 'conversations.list':
                 return [{'id': 'CTEST'}]
