@@ -704,6 +704,16 @@ class BoardTests(unittest.TestCase):
         self.assertTrue(board.visible_message({'text': '샘플 패키지 검수 요청', 'user': 'UTEST1'}, self.cfg))
         self.assertTrue(board.visible_message({'text': '아래 주간 업무 진행 현황을 참고해 패키지 시안을 수정해 주세요.', 'user': 'UTEST1'}, self.cfg))
 
+    def test_meeting_recaps_not_individual_requests(self):
+        for text in ['<@UTEST1> (cc. <@UTEST2>)\n마케팅 챕터 주간업무 (12월 21일 주차) 계획 공유드립니다.',
+                     ':mega: *마케팅 챕터 주간회의 공유 (1월 4일 주차)*',
+                     '#(공유) 12월 마지막주 주간회의 미참석에 따른 업무 공유',
+                     '#(공유) 대시보드 회의·마케팅챕터 주간회의 정리']:
+            self.assertTrue(board.weekly_digest(text))
+        for text in ['마케팅 챕터 주간회의용 배너 디자인 요청', '마케팅 챕터 신제품 패키지 제작 요청',
+                     '마케팅 챕터 주간회의에서 논의한 시안 수정 요청']:
+            self.assertFalse(board.weekly_digest(text))
+
     def test_board_roster_excludes_old_config_members(self):
         keep = self.cfg['designers'][0]
         filtered = board.current_team(self.cfg, {'teamRoster': [keep['name']]})

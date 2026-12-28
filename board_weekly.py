@@ -33,6 +33,24 @@ WEEKLY_STATUS = re.compile(
 )
 
 
+MARKETING_RECAP = re.compile(
+    r'마케팅\s*챕[터처]\s*주간\s*(?:회의|업무)(?:\s*록)?'
+    r'(?:\s*[（(][^)\n）]{1,36}[)）])?\s*(?:계획\s*)?(?:공유|정리|보고|요약|$)'
+)
+ABSENCE_RECAP = re.compile(r'주간\s*회의\s*(?:불참|미참석).{0,24}업무\s*(?:공유|보고)')
+
+
+def weekly_digest(text):
+    # Mentions and Slack emoji can precede the actual header.
+    for line in (text or '').strip().splitlines()[:6]:
+        header = re.sub(r'<[@!][^>]+>|:[\w+-]+:|[*_]', '', line).strip()
+        if (WEEKLY_STATUS.match(header) and not header.endswith('참고')) or ABSENCE_RECAP.search(header):
+            return True
+        if MARKETING_RECAP.search(header) and not re.search(r'디자인\s*요청|제작\s*요청|수정\s*요청', header):
+            return True
+    return False
+
+
 class Rejected(Stop):
     """A service explicitly rejected a request, without exposing its response."""
 
@@ -280,7 +298,7 @@ def visible_message(message, cfg):
     return (isinstance(text, str) and bool(text.strip()) and not message.get('bot_id')
             and message.get('user') != cfg['bot_user_id']
             and message.get('subtype') not in {'channel_join', 'channel_leave', 'message_deleted'}
-            and not reference_digest(text) and not AUTOMATED.search(text) and not WEEKLY_STATUS.match(text)
+            and not reference_digest(text) and not AUTOMATED.search(text) and not weekly_digest(text)
             and not SENSITIVE.search(text))
 
 
@@ -360,6 +378,10 @@ def collect_sources(slack, cfg, snapshot, start, end):
                 aliases.setdefault(actual, set()).add(stamp)
                 candidates.setdefault(actual, {'ts': actual, 'reply_count': 1})
         for stamp, root in candidates.items():
+            if weekly_digest(history_by_id.get(stamp, {}).get('text', '')):
+                processed.add((channel_id, stamp))
+                processed.update((channel_id, alias) for alias in aliases.get(stamp, set()))
+                continue
             messages = load_thread(stamp)
             if not messages:
                 raise Stop('A required source thread is inaccessible.')
@@ -367,7 +389,7 @@ def collect_sources(slack, cfg, snapshot, start, end):
             root_stamp = messages[0].get('thread_ts', messages[0].get('ts', stamp))
             processed.add((channel_id, stamp))
             processed.update((channel_id, alias) for alias in aliases.get(stamp, set()))
-            if WEEKLY_STATUS.match(messages[0].get('text', '')):
+            if weekly_digest(messages[0].get('text', '')):
                 continue
             safe = [m for m in messages if float(m['ts']) < end.timestamp()
                     and float(m.get('edited', {}).get('ts', m['ts'])) < end.timestamp()

@@ -229,7 +229,7 @@ def collect_comparison_sources(slack, cfg, snapshot, start, end):
             if root != stamp:
                 messages = slack.pages('conversations.replies', {'channel': channel, 'ts': root,
                     'latest': format(end.timestamp() - .000001, '.6f'), 'inclusive': 'true'})
-            if not messages or board.WEEKLY_STATUS.match(messages[0].get('text', '')):
+            if not messages or board.weekly_digest(messages[0].get('text', '')):
                 continue
             key = channel + ':' + root
             if key in result:
