@@ -229,6 +229,8 @@ def collect_comparison_sources(slack, cfg, snapshot, start, end):
             if root != stamp:
                 messages = slack.pages('conversations.replies', {'channel': channel, 'ts': root,
                     'latest': format(end.timestamp() - .000001, '.6f'), 'inclusive': 'true'})
+            if not messages or board.WEEKLY_STATUS.match(messages[0].get('text', '')):
+                continue
             key = channel + ':' + root
             if key in result:
                 result[key]['reference_aliases'] = sorted(set(result[key]['reference_aliases'] + [stamp]))
@@ -438,6 +440,7 @@ def execute(now=None):
             continue
         start, end = (validation_window(now) if phase in {'validate', 'compare'} and not publish
                       else window(date, snapshot, backfill))
+        cfg = board.current_team(cfg, snapshot)
         active = snapshot['activeTasks']
         user = shared_user or board.Slack(os.environ['SLACK_USER_TOKEN'], 'user')
         identity = user.call('auth.test')

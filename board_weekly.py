@@ -26,9 +26,10 @@ WORK = re.compile(r'디자인|시안|배너|썸네일|랜딩|가이드|리플렛
                   r'타이포|피그마|figma|graphic|design|제작|수정|검토|승인|전달|요청|진행|완료', re.I)
 AUTOMATED = re.compile(r'이번 주 디자인 업무 현황|디자인팀 주간 업무 취합 업데이트')
 WEEKLY_STATUS = re.compile(
-    r'^\s*(?:[#*]\s*)*브랜드\s*디자인\s*챕터\s*'
+    r'^\s*(?:[#*>_]\s*)*(?:(?:\(\s*공유\s*\)|\[\s*공유\s*\]|（\s*공유\s*）)[#*_\s]*)?브랜드\s*디자인\s*챕터\s*'
     r'(?:(?:20\d{2}년?\s*)?\d{1,2}월\s*)?(?:\d{1,2}주차\s*)?'
-    r'주간\s*업무\s*진행\s*현황(?=\s|[*\-:|]|$)'
+    r'주간\s*업무(?:\s*진행\s*현황(?=\s|[*\-:|]|$)|'
+    r'(?:\s*보고|\s*공유)?[ \t]*[*_]*(?=[\r\n\-–—:：|<]|$))'
 )
 
 
@@ -96,7 +97,7 @@ def config_from_env():
         if not re.fullmatch(r'https://[a-zA-Z0-9-]+\.slack\.com', cfg['workspace_url']):
             raise ValueError()
         designers = cfg['designers']
-        if len(designers) != 8 or len({p['id'] for p in designers}) != 8:
+        if len(designers) not in (7, 8) or len({p['id'] for p in designers}) != len(designers):
             raise ValueError()
         for person in designers + cfg.get('collaborators', []):
             if not re.fullmatch(r'U[A-Z0-9]+', person['id']) or not isinstance(person['name'], str) or not person['name'].strip():
@@ -111,6 +112,17 @@ def config_from_env():
         return cfg
     except (KeyError, ValueError, TypeError, re.error):
         raise Stop('BOARD_CONFIG is missing or invalid.') from None
+
+
+def current_team(cfg, snapshot):
+    """Use the authenticated board roster instead of stale saved configuration."""
+    if 'teamRoster' not in snapshot:
+        return cfg
+    names = set(snapshot['teamRoster'])
+    designers = [p for p in cfg['designers'] if p['name'] in names]
+    if not designers:
+        raise Stop('No configured designers match the current roster.')
+    return {**cfg, 'designers': designers}
 
 
 def publication_enabled(environ=None, now=None):
@@ -1272,6 +1284,7 @@ def execute(now=None):
     if 'revision' not in snapshot or not isinstance(snapshot.get('tasks'), list):
         raise Stop('Workboard snapshot is incomplete.')
     active = snapshot.get('activeTasks', [t for t in snapshot['tasks'] if not t.get('archived')])
+    cfg = current_team(cfg, snapshot)
     sources, coverage = collect_sources(user, cfg, snapshot, start, end)
     repair = None
     for attempt in range(3):
