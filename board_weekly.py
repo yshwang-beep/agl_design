@@ -258,11 +258,13 @@ def source_references(task):
 
 def reference_digest(text):
     """Human-posted automation digests are not original assignment evidence."""
-    # Status cards can be posted under a human's Slack identity.
-    if re.search(r':card_index_dividers:|🗂|다음을\s*사용하여\s*보냄[^\n]*(?:Claude|U0AJT1U7TM0)', text, re.I) and re.search(
-            r'중간\s*점검|답을\s*기다리는\s*질문|(?:월|화|수|목|금|토|일)요일\s*카드|다음\s*점검|카드\s*댓글|이번\s*주\s*마무리|다음\s*주\s*챙길', text):
+    # A status card can appear under a human sender. Never block a sender by name.
+    signed = bool(re.search(r'다음을\s*사용하여\s*보냄|:robot_face:|🤖', text))
+    first = text.strip().splitlines()[0] if text.strip() else ''
+    if (signed or re.search(r':card_index_dividers:|🗂', first)) and re.search(
+            r'중간\s*점검|답을\s*기다리는\s*질문|[월화수목금토일]요일\s*카드|오늘\s*챙길\s*것|퇴근\s*전\s*확인|'
+            r'주간\s*현황|회의\s*정리|미팅\s*정리|회의록\s*공유|데일리\s*[—–-]\s*(?::|지연|확인)', first):
         return True
-    signed = bool(re.search(r'다음을 사용하여 보냄|:robot_face:|🤖', text))
     return bool(signed and re.search(r'이번\s*주\s*(?:마무리한\s*일|\d+건\s*마무리)|다음\s*주\s*챙길\s*핵심\s*일|금요일\s*카드', text))
 
 
